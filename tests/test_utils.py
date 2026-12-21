@@ -87,6 +87,12 @@ class TestUtils(unittest.TestCase):
         assert evaluate("2*w", params) == 6
         assert evaluate("max(abs(-2), w)", params) == 3
         assert evaluate("numpy.sqrt(w + 1)", params) == 2
+        assert evaluate("int('3') + float(w) + len([1, 2])", params) == 8
+        assert evaluate("w in [1, 3] and w is not None", params)
+        assert evaluate("w << 1", params) == 6
+        assert evaluate("max + w", {"max": 5, "w": 1}) == 6
+        assert evaluate("max(w, 2)", {"max": 5, "w": 1}) == "max(w, 2)"
+        assert evaluate("max(w, 2)", {"max": __import__, "w": 1}) == "max(w, 2)"
         assert "__import__" in params["__builtins__"]
 
         for expression in (

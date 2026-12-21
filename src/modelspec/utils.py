@@ -443,7 +443,16 @@ def _params_info(parameters, multiline=False):
 FORMAT_NUMPY = "numpy"
 FORMAT_TENSORFLOW = "tensorflow"
 
-_SAFE_BUILTINS = {"abs": abs, "min": min, "max": max, "round": round, "pow": pow}
+_SAFE_BUILTINS = {
+    "abs": abs,
+    "float": float,
+    "int": int,
+    "len": len,
+    "max": max,
+    "min": min,
+    "pow": pow,
+    "round": round,
+}
 _SAFE_NUMPY = {
     "abs",
     "absolute",
@@ -527,9 +536,15 @@ _EXPRESSION_NODES = (
     ast.LtE,
     ast.Gt,
     ast.GtE,
+    ast.In,
+    ast.NotIn,
+    ast.Is,
+    ast.IsNot,
     ast.BitAnd,
     ast.BitOr,
     ast.BitXor,
+    ast.LShift,
+    ast.RShift,
     ast.Invert,
 )
 
@@ -575,8 +590,9 @@ def evaluate(
     Evaluate a general string like expression (e.g. "2 * weight") using a dict
     of parameters (e.g. {'weight':10}). Returns floats, ints, etc. if that's what's
     given in expr. Expressions may use arithmetic, comparisons, indexing, selected
-    mathematical functions, and abs/min/max/round/pow. Other calls and attributes
-    are rejected. Parameter values and the supplied random generator must be trusted.
+    mathematical functions, and abs/float/int/len/min/max/round/pow. Other calls
+    and attributes are rejected. Parameter values and the supplied random generator
+    must be trusted. Expression execution is not resource-limited.
 
     Args:
         expr: The expression to convert
@@ -673,7 +689,16 @@ def evaluate(
 
             tree = ast.parse(expr, mode="eval")
             _validate_expression(tree)
-            parameters.update(_SAFE_BUILTINS)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    name = node.func.id
+                    if (
+                        name in parameters
+                        and parameters[name] is not _SAFE_BUILTINS[name]
+                    ):
+                        raise ValueError("Parameter shadows safe function: %s" % name)
+            for name, function in _SAFE_BUILTINS.items():
+                parameters.setdefault(name, function)
             parameters["__builtins__"] = {}
             v = eval(compile(tree, "<expression>", "eval"), parameters)
 
