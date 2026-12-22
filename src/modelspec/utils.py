@@ -1,3 +1,4 @@
+import ast
 import sys
 import json
 import bson
@@ -442,6 +443,141 @@ def _params_info(parameters, multiline=False):
 FORMAT_NUMPY = "numpy"
 FORMAT_TENSORFLOW = "tensorflow"
 
+_SAFE_BUILTINS = {
+    "abs": abs,
+    "float": float,
+    "int": int,
+    "len": len,
+    "max": max,
+    "min": min,
+    "pow": pow,
+    "round": round,
+}
+_SAFE_NUMPY = {
+    "abs",
+    "absolute",
+    "arccos",
+    "arccosh",
+    "arcsin",
+    "arcsinh",
+    "arctan",
+    "arctan2",
+    "arctanh",
+    "array",
+    "ceil",
+    "clip",
+    "cos",
+    "cosh",
+    "e",
+    "exp",
+    "exp2",
+    "expm1",
+    "floor",
+    "inf",
+    "log",
+    "log10",
+    "log1p",
+    "log2",
+    "maximum",
+    "mean",
+    "minimum",
+    "nan",
+    "ones",
+    "pi",
+    "power",
+    "prod",
+    "round",
+    "sign",
+    "sin",
+    "sinh",
+    "sqrt",
+    "square",
+    "sum",
+    "tan",
+    "tanh",
+    "where",
+    "zeros",
+}
+_SAFE_MATH = {name for name in dir(math) if not name.startswith("_")}
+_EXPRESSION_NODES = (
+    ast.Expression,
+    ast.Constant,
+    ast.Name,
+    ast.Load,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.BoolOp,
+    ast.Compare,
+    ast.IfExp,
+    ast.List,
+    ast.Tuple,
+    ast.Dict,
+    ast.Subscript,
+    ast.Slice,
+    ast.Index,
+    ast.Call,
+    ast.keyword,
+    ast.Attribute,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.MatMult,
+    ast.Div,
+    ast.FloorDiv,
+    ast.Mod,
+    ast.Pow,
+    ast.UAdd,
+    ast.USub,
+    ast.Not,
+    ast.And,
+    ast.Or,
+    ast.Eq,
+    ast.NotEq,
+    ast.Lt,
+    ast.LtE,
+    ast.Gt,
+    ast.GtE,
+    ast.In,
+    ast.NotIn,
+    ast.Is,
+    ast.IsNot,
+    ast.BitAnd,
+    ast.BitOr,
+    ast.BitXor,
+    ast.LShift,
+    ast.RShift,
+    ast.Invert,
+)
+
+
+class _UnsafeExpression(ValueError):
+    pass
+
+
+def _validate_expression(tree):
+    for node in ast.walk(tree):
+        if not isinstance(node, _EXPRESSION_NODES):
+            raise _UnsafeExpression("Disallowed construct in expression")
+        if isinstance(node, ast.Name) and node.id.startswith("_"):
+            raise _UnsafeExpression("Disallowed name in expression: %s" % node.id)
+        if isinstance(node, ast.Attribute):
+            allowed = isinstance(node.value, ast.Name) and (
+                (node.value.id == "math" and node.attr in _SAFE_MATH)
+                or (node.value.id == "numpy" and node.attr in _SAFE_NUMPY)
+                or (node.value.id == "rng" and node.attr == "random")
+            )
+            if not allowed:
+                raise _UnsafeExpression(
+                    "Disallowed attribute in expression: %s" % node.attr
+                )
+        if isinstance(node, ast.Call) and not (
+            (isinstance(node.func, ast.Name) and node.func.id in _SAFE_BUILTINS)
+            or isinstance(node.func, ast.Attribute)
+        ):
+            raise _UnsafeExpression("Disallowed function in expression")
+        if isinstance(node, ast.keyword) and node.arg is None:
+            raise _UnsafeExpression("Disallowed keyword expansion in expression")
+
 
 def evaluate(
     expr: Union[int, float, str, list, dict],
@@ -454,7 +590,10 @@ def evaluate(
     """
     Evaluate a general string like expression (e.g. "2 * weight") using a dict
     of parameters (e.g. {'weight':10}). Returns floats, ints, etc. if that's what's
-    given in expr
+    given in expr. Expressions may use arithmetic, comparisons, indexing, selected
+    mathematical functions, and abs/float/int/len/min/max/round/pow. Other calls
+    and attributes are rejected. Parameter values and the supplied random generator
+    must be trusted. Expression execution is not resource-limited.
 
     Args:
         expr: The expression to convert
@@ -465,8 +604,7 @@ def evaluate(
         cast_to_int: return an int for float/string values if castable
     """
 
-    # Work on a private copy so we never mutate the caller's dict (or a shared
-    # default) when injecting rng/math/numpy below or when eval() adds __builtins__.
+    # Work on a private copy when injecting the evaluation namespace.
     parameters = dict(parameters) if parameters is not None else {}
 
     if array_format == FORMAT_TENSORFLOW:
@@ -550,7 +688,20 @@ def evaluate(
                 verbose,
             )
 
-            v = eval(expr, parameters)
+            tree = ast.parse(expr, mode="eval")
+            _validate_expression(tree)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    name = node.func.id
+                    if (
+                        name in parameters
+                        and parameters[name] is not _SAFE_BUILTINS[name]
+                    ):
+                        raise ValueError("Parameter shadows safe function: %s" % name)
+            for name, function in _SAFE_BUILTINS.items():
+                parameters.setdefault(name, function)
+            parameters["__builtins__"] = {}
+            v = eval(compile(tree, "<expression>", "eval"), parameters)
 
             print_(
                 "   Evaluated with Python: {} = {}".format(expr, _val_info(v)),
@@ -565,6 +716,8 @@ def evaluate(
                 else:
                     return int(v)
             return v
+        except _UnsafeExpression:
+            raise
         except Exception as e:
             print_(f"   Returning without altering: {expr} (error: {e})", verbose)
             return expr
@@ -594,6 +747,6 @@ def parse_list_like(list_str):
         except Exception:
             pass
         if "[" in list_str:
-            return eval(list_str)
+            return ast.literal_eval(list_str)
 
     raise ValueError(f"Cannot parse {list_str!r} ({type(list_str)}) as a list")

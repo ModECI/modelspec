@@ -1,5 +1,6 @@
 from modelspec.utils import evaluate
 from modelspec.utils import _val_info
+from modelspec.utils import parse_list_like
 
 import numpy as np
 
@@ -80,6 +81,44 @@ class TestUtils(unittest.TestCase):
         print(_val_info((1, 2)))
         print(_val_info((("test", 1), 2)))
         print(_val_info((("test", object()), 2)))
+
+    def test_expression_security(self):
+        params = {"w": 3, "__builtins__": {"__import__": __import__}}
+        assert evaluate("2*w", params) == 6
+        assert evaluate("max(abs(-2), w)", params) == 3
+        assert evaluate("numpy.sqrt(w + 1)", params) == 2
+        assert evaluate("int('3') + float(w) + len([1, 2])", params) == 8
+        assert evaluate("w in [1, 3] and w is not None", params)
+        assert evaluate("w << 1", params) == 6
+        assert evaluate("max + w", {"max": 5, "w": 1}) == 6
+        assert evaluate("max(w, 2)", {"max": 5, "w": 1}) == "max(w, 2)"
+        assert evaluate("max(w, 2)", {"max": __import__, "w": 1}) == "max(w, 2)"
+        assert "__import__" in params["__builtins__"]
+
+        for expression in (
+            "__import__('os').getcwd()",
+            "(1).__class__",
+            "(lambda: 1)()",
+            "(x := 1)",
+            "open('test')",
+            "numpy.load('test')",
+            "numpy.ctypeslib.load_library('test', '.')",
+            "numpy.sin.__globals__",
+            "[x for x in [1]]",
+            "w.real",
+        ):
+            with self.subTest(expression=expression):
+                with self.assertRaises(ValueError):
+                    evaluate(expression, params)
+
+    def test_parse_list_like(self):
+        assert parse_list_like("3") == [3]
+        assert parse_list_like("2.5") == [2.5]
+        assert parse_list_like("[1, [2, 3]]") == [1, [2, 3]]
+        for expression in ("[__import__('os').getcwd()]", "[1] + [2]"):
+            with self.subTest(expression=expression):
+                with self.assertRaises((ValueError, SyntaxError)):
+                    parse_list_like(expression)
 
 
 if __name__ == "__main__":
