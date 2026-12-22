@@ -521,6 +521,7 @@ _EXPRESSION_NODES = (
     ast.Add,
     ast.Sub,
     ast.Mult,
+    ast.MatMult,
     ast.Div,
     ast.FloorDiv,
     ast.Mod,
